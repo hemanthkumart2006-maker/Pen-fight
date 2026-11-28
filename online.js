@@ -1,0 +1,297 @@
+'use strict';
+
+const seatStorageKey = 'desk-duel-seat';
+const roomCodePattern = /^[A-F0-9]{8}$/;
+let onlineRoom = null;
+let pollTimer;
+let roomRequest = 0;
+let setupPending = false;
+
+function saveSeat(seat) {
+  try {
+    if (seat) sessionStorage.setItem(seatStorageKey, JSON.stringify(seat));
+    else sessionStorage.removeItem(seatStorageKey);
+  } catch {
+    // The room can still be played if the browser blocks storage.
+  }
+}
+
+function savedSeat() {
+  try {
+    const seat = JSON.parse(sessionStorage.getItem(seatStorageKey));
+    return roomCodePattern.test(seat?.code) && typeof seat.token === 'string' &&
+      (seat.player === 0 || seat.player === 1) ? seat : null;
+  } catch {
+    return null;
+  }
+}
+
+function inviteURL(code) {
+  const url = new URL(location.href);
+  if (code) url.searchParams.set('room', code);
+  else url.searchParams.delete('room');
+  return url;
+}
+
+function setRoomStatus(message) {
+  const status = ui['room-status'];
+  if (status.textContent !== message) status.textContent = message;
+}
+
+async function roomRequestJSON(path, data) {
+  if (location.protocol === 'file:') {
+    throw new Error('Start the game with node server.js, then open http://localhost:3000 to play online.');
+  }
+  const response = await fetch(path, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(data),
+    signal: AbortSignal.timeout(8000),
+  });
+  const result = await response.json().catch(() => null);
+  if (!response.ok || !result) {
+    const error = new Error(result?.error ?? 'Open penfight from the room server to play online.');
+    if (result) error.status = response.status;
+    throw error;
+  }
+  return result;
+}
+
+function pauseOnline() {
+  clearTimeout(pollTimer);
+  onlineRoom = null;
+  roomRequest++;
+  setupPending = false;
+  if (location.protocol !== 'file:') history.replaceState(null, '', inviteURL());
+}
+
+function showRoomSetup(message, code = '') {
+  clearTimeout(pending);
+  deadline = null;
+  scores = [0, 0];
+  round = 1;
+  pens = openingPens(round);
+  turn = 0;
+  phase = 'waiting';
+  sparks = [];
+  drag = null;
+  keyboardAim = false;
+  ui.result.hidden = true;
+  ui.next.hidden = false;
+  ui['room-setup'].hidden = false;
+  ui['room-invite'].hidden = true;
+  ui['room-code'].value = code;
+  ui['create-room'].disabled = false;
+  ui['join-room'].querySelector('button').disabled = false;
+  setRoomStatus(message);
+  updateUI('Online lobby');
+}
+
+function enterOnline(code = '') {
+  mode = 'online';
+  if (location.protocol === 'file:') {
+    showRoomSetup('Start the game with node server.js, then open localhost:3000 to play online.');
+    return;
+  }
+  const seat = savedSeat();
+  if (seat && (!code || seat.code === code)) {
+    showRoomSetup('Reconnecting to your room…');
+    openRoom(seat);
+    return;
+  }
+  showRoomSetup(code ? 'You have an invite. Join to take the second seat.' : 'Create a room or join a friend with a room code.', code);
+}
+
+function openRoom({ code, token, player, state }) {
+  onlineRoom = { code, token, player, state: null, replay: false, pending: false, disconnected: false };
+  saveSeat({ code, token, player });
+  history.replaceState(null, '', inviteURL(code));
+  ui['room-setup'].hidden = true;
+  ui['room-invite'].hidden = false;
+  ui['invite-link'].value = inviteURL(code).href;
+  ui['invite-note'].hidden = !['localhost', '127.0.0.1', '[::1]'].includes(location.hostname);
+  ui['copy-invite'].textContent = 'Copy';
+  if (state) syncRoom(state);
+  void pollRoom(onlineRoom);
+}
+
+function closedRoom(message) {
+  const code = onlineRoom?.code;
+  pauseOnline();
+  if (savedSeat()?.code === code) saveSeat(null);
+  showRoomSetup(message);
+}
+
+async function createOrJoin(code) {
+  if (setupPending) return;
+  const request = ++roomRequest;
+  setupPending = true;
+  ui['create-room'].disabled = true;
+  ui['join-room'].querySelector('button').disabled = true;
+  setRoomStatus(code ? 'Joining room…' : 'Creating room…');
+  try {
+    const seat = await roomRequestJSON(code ? '/api/rooms/' + code + '/join' : '/api/rooms', {});
+    if (request === roomRequest) openRoom(seat);
+    else void roomRequestJSON('/api/rooms/' + seat.code + '/leave', { token: seat.token }).catch(() => {});
+  } catch (error) {
+    if (request === roomRequest) setRoomStatus(error.message || 'Could not connect to the room server.');
+  } finally {
+    if (request === roomRequest) {
+      setupPending = false;
+      ui['create-room'].disabled = false;
+      ui['join-room'].querySelector('button').disabled = false;
+    }
+  }
+}
+
+async function pollRoom(room) {
+  try {
+    const state = await roomRequestJSON('/api/rooms/' + room.code + '/state', { token: room.token });
+    if (room !== onlineRoom) return;
+    room.disconnected = false;
+    syncRoom(state);
+  } catch (error) {
+    if (room !== onlineRoom) return;
+    if (error.status === 403 || error.status === 404) {
+      closedRoom(error.message);
+      return;
+    }
+    room.disconnected = true;
+    refreshRoomUI();
+  }
+  if (room === onlineRoom) pollTimer = setTimeout(() => void pollRoom(room), room.disconnected ? 1500 : 450);
+}
+
+function refreshRoomUI() {
+  const { state, disconnected, player, pending: waitingForServer, replay, code } = onlineRoom;
+  const status = disconnected ? 'Connection lost. Reconnecting…' :
+    !state ? 'Reconnecting to your room…' :
+    !state.joined ? 'Room ' + code + ' · Waiting for a friend to join' :
+    !state.opponentOnline ? 'Room ' + code + ' · Waiting for your opponent to reconnect' :
+    'Room ' + code + ' · Opponent connected';
+  setRoomStatus(status);
+
+  if (replay) return;
+  const available = Boolean(state?.opponentOnline && !disconnected);
+  ui.next.disabled = !available || waitingForServer;
+  if (state?.outcome === 'result' && phase === 'result') return;
+  if (!available) {
+    drag = null;
+    keyboardAim = false;
+    phase = 'waiting';
+    updateUI(disconnected ? 'Reconnecting…' : 'Waiting for opponent');
+    return;
+  }
+  if (waitingForServer) {
+    phase = 'sending';
+    updateUI('Sending shot…');
+    return;
+  }
+  const nextPhase = state.turn === player ? 'ready' : 'opponent';
+  if (phase !== nextPhase || turn !== state.turn) {
+    startTurn(state.turn);
+    phase = nextPhase;
+    updateUI();
+  }
+}
+
+function applyRoomBoard(state) {
+  const roundChanged = round !== state.round || ui.result.hidden === false;
+  round = state.round;
+  scores = [...state.scores];
+  pens = state.pens.map(pen => ({ ...pen }));
+  turn = state.turn;
+  phase = 'waiting';
+  ui.result.hidden = true;
+  if (state.outcome === 'result') endRound(false);
+  else if (roundChanged && document.activeElement === ui.next) canvas.focus({ preventScroll: true });
+  refreshRoomUI();
+}
+
+function syncRoom(state) {
+  const room = onlineRoom;
+  const previous = room.state;
+  if (previous && state.revision < previous.revision) return;
+  room.state = state;
+  if (previous?.revision === state.revision) {
+    refreshRoomUI();
+    return;
+  }
+  if (previous && state.shot) {
+    const { pens: startingPens, turn: shotTurn, angle, power, spin } = state.shot;
+    room.replay = true;
+    round = state.round;
+    turn = shotTurn;
+    pens = startingPens.map(pen => ({ ...pen }));
+    ui.result.hidden = true;
+    animateShot(angle, power, spin);
+    refreshRoomUI();
+  } else {
+    room.replay = false;
+    applyRoomBoard(state);
+  }
+}
+
+function finishOnlineShot() {
+  onlineRoom.replay = false;
+  applyRoomBoard(onlineRoom.state);
+}
+
+async function actInRoom(action, input = {}) {
+  const room = onlineRoom;
+  if (!room?.state?.opponentOnline || room.pending || room.disconnected || room.replay) return;
+  room.pending = true;
+  drag = null;
+  refreshRoomUI();
+  try {
+    const state = await roomRequestJSON('/api/rooms/' + room.code + '/' + action, {
+      ...input, token: room.token, revision: room.state.revision,
+    });
+    if (onlineRoom === room) syncRoom(state);
+  } catch (error) {
+    if (onlineRoom !== room) return;
+    if (error.status === 403 || error.status === 404) {
+      closedRoom(error.message);
+      return;
+    }
+    if (!error.status) room.disconnected = true;
+    ui.turn.querySelector('span').textContent = error.message;
+  } finally {
+    if (onlineRoom === room) {
+      room.pending = false;
+      refreshRoomUI();
+    }
+  }
+}
+
+ui.online.addEventListener('click', () => {
+  if (mode !== 'online') enterOnline();
+});
+ui['create-room'].addEventListener('click', () => void createOrJoin());
+ui['join-room'].addEventListener('submit', event => {
+  event.preventDefault();
+  const code = ui['room-code'].value.trim().toUpperCase();
+  if (roomCodePattern.test(code)) void createOrJoin(code);
+});
+ui['copy-invite'].addEventListener('click', async () => {
+  const field = ui['invite-link'];
+  let copied = false;
+  try {
+    await navigator.clipboard.writeText(field.value);
+    copied = true;
+  } catch {
+    field.focus();
+    field.select();
+    copied = document.execCommand('copy');
+  }
+  if (copied) ui['copy-invite'].textContent = 'Copied';
+});
+ui['leave-room'].addEventListener('click', () => {
+  const room = onlineRoom;
+  if (!room) return;
+  closedRoom('Room left. Create another room or join a friend.');
+  void roomRequestJSON('/api/rooms/' + room.code + '/leave', { token: room.token }).catch(() => {});
+});
+
+const invitedCode = new URL(location.href).searchParams.get('room')?.toUpperCase();
+if (roomCodePattern.test(invitedCode)) enterOnline(invitedCode);

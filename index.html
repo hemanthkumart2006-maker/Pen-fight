@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#103e3a">
+<title>penfight</title>
+<meta name="description" content="An arcade pen-flicking game. The last pen on the desk wins.">
+<link rel="stylesheet" href="style.css">
+<script defer src="physics.js"></script>
+<script defer src="game.js"></script>
+<script defer src="online.js"></script>
+</head>
+<body>
+<header class="masthead">
+  <div class="nav">
+    <a class="brand" href="./"><span class="brand-mark" aria-hidden="true">✦</span> penfight</a>
+    <button id="sound" class="quiet" type="button" aria-pressed="false"><span aria-hidden="true">♪</span> <span id="sound-label">Sound off</span></button>
+  </div>
+</header>
+<main>
+  <div class="intro">
+    <h1>pen<em>fight</em></h1>
+    <p>Flick your pen. Clear the desk.</p>
+  </div>
+  <div class="play">
+    <section class="arena" aria-label="Game arena">
+      <div class="arena-bar">
+        <div id="turn" class="turn" role="status" aria-live="polite"><i></i><span>Your turn</span></div>
+        <div class="arena-meta">
+          <span id="match-clock" class="round match-clock" role="timer" aria-label="Time remaining" hidden>3:00</span>
+          <span id="round" class="round">Round 1</span>
+        </div>
+      </div>
+      <div class="canvas-wrap">
+        <canvas id="desk" width="800" height="460" aria-label="Pen duel board. Pull back your pen and release. Keyboard controls are below the board." tabindex="0"></canvas>
+        <div class="round-overlay" id="result" hidden>
+          <div class="result-card">
+            <span id="result-label"></span>
+            <h2 id="result-title"></h2>
+            <button id="next" class="primary" type="button"></button>
+          </div>
+        </div>
+      </div>
+      <div class="arena-footer">
+        <span><strong>Drag back</strong> on your pen, then release</span>
+        <button id="keyboard-button" class="text-button" type="button" aria-expanded="false" aria-controls="keyboard">Keyboard</button>
+      </div>
+      <div id="keyboard" class="keyboard" hidden>
+        <p>Focus the desk. Use <kbd>←</kbd> <kbd>→</kbd> to aim, <kbd>↑</kbd> <kbd>↓</kbd> to set power, and <kbd>Space</kbd> to flick.</p>
+      </div>
+    </section>
+    <aside class="sidebar" aria-label="Match controls">
+      <section class="card scoreboard">
+        <div class="card-title"><h2>Scoreboard</h2><span id="score-rule">First to 5</span></div>
+        <div class="score-row" id="blue-row"><div class="pen-token blue" aria-hidden="true"></div><div class="player-name"><strong id="blue-name">You</strong><small>Blue pen</small></div><div id="blue-score" class="score">0</div></div>
+        <div class="score-row" id="red-row"><div class="pen-token red" aria-hidden="true"></div><div class="player-name"><strong id="red-name">Computer</strong><small>Red pen</small></div><div id="red-score" class="score">0</div></div>
+      </section>
+      <section class="card setup">
+        <h2>Game mode</h2>
+        <div class="mode-picker" role="group" aria-label="Game mode">
+          <button id="solo" type="button" aria-pressed="true">Solo</button>
+          <button id="local" type="button" aria-pressed="false">Two players</button>
+          <button id="online" type="button" aria-pressed="false">Online</button>
+          <button id="timed" type="button" aria-pressed="false">Time Limit</button>
+        </div>
+        <button id="reset" class="reset" type="button"><span aria-hidden="true">↻</span> Restart match</button>
+        <form id="time-settings" class="time-settings" hidden>
+          <div class="time-fields">
+            <label>Minutes <input id="time-minutes" type="number" min="1" max="15" step="1" value="3" required></label>
+            <label>Opponent
+              <select id="time-opponent">
+                <option value="computer">Computer</option>
+                <option value="local">Player 2</option>
+              </select>
+            </label>
+          </div>
+          <p>Win the most rounds before time runs out.</p>
+          <button id="start-timed" class="primary" type="submit">Start timed match</button>
+        </form>
+        <div id="room-panel" class="room-panel" hidden>
+          <p id="room-status" role="status" aria-live="polite"></p>
+          <div id="room-setup">
+            <button id="create-room" class="primary" type="button">Create room</button>
+            <form id="join-room">
+              <label for="room-code">Room code</label>
+              <div class="room-input-row">
+                <input id="room-code" name="code" type="text" maxlength="8" pattern="[A-Fa-f0-9]{8}" autocomplete="off" spellcheck="false" required>
+                <button class="reset" type="submit">Join</button>
+              </div>
+            </form>
+          </div>
+          <div id="room-invite" hidden>
+            <label for="invite-link">Invite link</label>
+            <div class="room-input-row">
+              <input id="invite-link" type="text" readonly>
+              <button id="copy-invite" class="reset" type="button">Copy</button>
+            </div>
+            <p id="invite-note" class="invite-note" hidden>This link works on this device. Players on another device can open the game at your server’s network address and enter the room code above.</p>
+            <button id="leave-room" class="reset" type="button">Leave room</button>
+          </div>
+        </div>
+      </section>
+      <section class="card rules">
+        <div class="rule-icon" aria-hidden="true">↗</div>
+        <div><h2>Stay on the desk</h2><p>Knock the other pen over the edge without sending yours with it.</p></div>
+      </section>
+    </aside>
+  </div>
+</main>
+</body>
+</html>
