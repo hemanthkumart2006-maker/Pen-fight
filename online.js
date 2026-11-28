@@ -166,12 +166,13 @@ async function pollRoom(room) {
   }
   if (room !== onlineRoom) return;
   const state = room.state;
-  let delay = 600;
+  let delay = document.hidden ? 800 : 600;
+  const turnPollDelay = document.hidden ? 300 : activePollDelay;
   if (room.disconnected) delay = 1500;
-  else if (document.hidden || !state?.opponentOnline) delay = 800;
-  else if (room.replay || room.pending || performance.now() < room.readyAt) delay = activePollDelay;
+  else if (!state?.opponentOnline) delay = 800;
+  else if (room.replay || room.pending || performance.now() < room.readyAt) delay = turnPollDelay;
   else if (state.outcome === 'result') delay = 300;
-  else if (state.turn !== room.player) delay = activePollDelay;
+  else if (state.turn !== room.player) delay = turnPollDelay;
   pollTimer = setTimeout(() => void pollRoom(room), delay);
 }
 
