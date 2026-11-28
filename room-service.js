@@ -41,6 +41,8 @@ function snapshot(room, id, now) {
     pens: room.pens,
     outcome: room.outcome,
     shot: room.shot,
+    availableAt: room.availableAt,
+    serverTime: Date.now(),
   };
 }
 
@@ -81,7 +83,7 @@ function playShot(room, data, now) {
   const shot = launch(pens, room.turn, input.angle, input.power, input.spin);
   let outcome;
   do { outcome = advance(shot); } while (!outcome);
-  room.shot = { ...input, pens: room.pens, turn: room.turn };
+  room.shot = { ...input, pens: room.pens, turn: room.turn, startedAt: now };
   room.pens = pens;
   room.outcome = outcome;
   room.availableAt = now + shot.elapsed * 1000;

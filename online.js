@@ -2,6 +2,7 @@
 
 const seatStorageKey = 'desk-duel-seat';
 const roomCodePattern = /^[A-F0-9]{8}$/;
+const activePollDelay = 125;
 let onlineRoom = null;
 let pollTimer;
 let roomRequest = 0;
@@ -106,7 +107,7 @@ function enterOnline(code = '') {
 }
 
 function openRoom({ code, token, player, state }) {
-  onlineRoom = { code, token, player, state: null, replay: false, pending: false, disconnected: false };
+  onlineRoom = { code, token, player, state: null, replay: false, prediction: null, pending: false, disconnected: false, readyAt: 0 };
   saveSeat({ code, token, player });
   history.replaceState(null, '', inviteURL(code));
   ui['room-setup'].hidden = true;
@@ -148,11 +149,12 @@ async function createOrJoin(code) {
 }
 
 async function pollRoom(room) {
+  const started = performance.now();
   try {
     const state = await roomRequestJSON('/api/rooms/' + room.code + '/state', { token: room.token });
     if (room !== onlineRoom) return;
     room.disconnected = false;
-    syncRoom(state);
+    syncRoom(state, (performance.now() - started) / 2);
   } catch (error) {
     if (room !== onlineRoom) return;
     if (error.status === 403 || error.status === 404) {
@@ -162,7 +164,15 @@ async function pollRoom(room) {
     room.disconnected = true;
     refreshRoomUI();
   }
-  if (room === onlineRoom) pollTimer = setTimeout(() => void pollRoom(room), room.disconnected ? 1500 : 450);
+  if (room !== onlineRoom) return;
+  const state = room.state;
+  let delay = 600;
+  if (room.disconnected) delay = 1500;
+  else if (document.hidden || !state?.opponentOnline) delay = 800;
+  else if (room.replay || room.pending || performance.now() < room.readyAt) delay = activePollDelay;
+  else if (state.outcome === 'result') delay = 300;
+  else if (state.turn !== room.player) delay = activePollDelay;
+  pollTimer = setTimeout(() => void pollRoom(room), delay);
 }
 
 function refreshRoomUI() {
@@ -176,7 +186,8 @@ function refreshRoomUI() {
 
   if (replay) return;
   const available = Boolean(state?.opponentOnline && !disconnected);
-  ui.next.disabled = !available || waitingForServer;
+  const settling = performance.now() < onlineRoom.readyAt;
+  ui.next.disabled = !available || waitingForServer || settling;
   if (state?.outcome === 'result' && phase === 'result') return;
   if (!available) {
     drag = null;
@@ -188,6 +199,11 @@ function refreshRoomUI() {
   if (waitingForServer) {
     phase = 'sending';
     updateUI('Sending shot…');
+    return;
+  }
+  if (settling && state.turn === player) {
+    phase = 'waiting';
+    updateUI('Finishing shot…');
     return;
   }
   const nextPhase = state.turn === player ? 'ready' : 'opponent';
@@ -211,23 +227,36 @@ function applyRoomBoard(state) {
   refreshRoomUI();
 }
 
-function syncRoom(state) {
+function syncRoom(state, transit = 0) {
   const room = onlineRoom;
   const previous = room.state;
   if (previous && state.revision < previous.revision) return;
   room.state = state;
+  room.readyAt = performance.now() + Math.max(0, (state.availableAt ?? 0) - (state.serverTime ?? 0));
   if (previous?.revision === state.revision) {
     refreshRoomUI();
     return;
   }
-  if (previous && state.shot) {
-    const { pens: startingPens, turn: shotTurn, angle, power, spin } = state.shot;
+  const prediction = room.prediction;
+  room.prediction = null;
+  const receivedShot = state.shot;
+  const confirmed = prediction && state.revision === prediction.revision + 1 &&
+    receivedShot?.turn === room.player && receivedShot.angle === prediction.angle &&
+    receivedShot.power === prediction.power && receivedShot.spin === prediction.spin;
+  if (confirmed) {
+    if (prediction.finished) finishOnlineShot();
+    return;
+  }
+
+  if (receivedShot && (previous || performance.now() < room.readyAt)) {
+    const { pens: startingPens, turn: shotTurn, angle, power, spin, startedAt } = receivedShot;
     room.replay = true;
     round = state.round;
     turn = shotTurn;
     pens = startingPens.map(pen => ({ ...pen }));
     ui.result.hidden = true;
-    animateShot(angle, power, spin);
+    const elapsed = Number.isFinite(startedAt) ? Math.max(0, state.serverTime - startedAt + transit) / 1000 : 0;
+    animateShot(angle, power, spin, elapsed);
     refreshRoomUI();
   } else {
     room.replay = false;
@@ -236,19 +265,33 @@ function syncRoom(state) {
 }
 
 function finishOnlineShot() {
+  if (onlineRoom.prediction) {
+    onlineRoom.prediction.finished = true;
+    phase = 'sending';
+    updateUI('Confirming shot…');
+    return;
+  }
   onlineRoom.replay = false;
   applyRoomBoard(onlineRoom.state);
 }
 
 async function actInRoom(action, input = {}) {
   const room = onlineRoom;
-  if (!room?.state?.opponentOnline || room.pending || room.disconnected || room.replay) return;
+  if (!room?.state?.opponentOnline || room.pending || room.disconnected || room.replay ||
+    performance.now() < room.readyAt) return;
+  const revision = room.state.revision;
   room.pending = true;
   drag = null;
+  if (action === 'shot') {
+    room.prediction = { ...input, revision, finished: false };
+    room.replay = true;
+    pens = room.state.pens.map(pen => ({ ...pen }));
+    animateShot(input.angle, input.power, input.spin);
+  }
   refreshRoomUI();
   try {
     const state = await roomRequestJSON('/api/rooms/' + room.code + '/' + action, {
-      ...input, token: room.token, revision: room.state.revision,
+      ...input, token: room.token, revision,
     });
     if (onlineRoom === room) syncRoom(state);
   } catch (error) {
@@ -258,6 +301,11 @@ async function actInRoom(action, input = {}) {
       return;
     }
     if (!error.status) room.disconnected = true;
+    if (room.prediction) {
+      room.prediction = null;
+      room.replay = false;
+      applyRoomBoard(room.state);
+    }
     ui.turn.querySelector('span').textContent = error.message;
   } finally {
     if (onlineRoom === room) {

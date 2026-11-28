@@ -229,10 +229,16 @@ function flick(angle, power, spin) {
   animateShot(angle, power, spin);
 }
 
-function animateShot(angle, power, spin) {
+function animateShot(angle, power, spin, elapsed = 0) {
   shot = launch(pens, turn, angle, power, spin);
   phase = 'moving';
   drag = null;
+  while (shot.elapsed + timeStep <= elapsed) {
+    if (advance(shot)) {
+      finishOnlineShot();
+      return;
+    }
+  }
   updateUI('Pens in motion');
   playSound(165, .09, 'triangle', .05);
 }
