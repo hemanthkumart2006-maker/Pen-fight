@@ -50,7 +50,10 @@ async function roomRequestJSON(path, data) {
   });
   const result = await response.json().catch(() => null);
   if (!response.ok || !result) {
-    const error = new Error(result?.error ?? 'Open penfight from the room server to play online.');
+    const fallback = response.status === 404 || response.ok
+      ? 'The room API is missing from this deployment.'
+      : 'The room server returned HTTP ' + response.status + '. Try again shortly.';
+    const error = new Error(typeof result?.error === 'string' ? result.error : fallback);
     if (result) error.status = response.status;
     throw error;
   }
